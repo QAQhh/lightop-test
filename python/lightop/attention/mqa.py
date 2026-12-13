@@ -11,7 +11,7 @@ import torch
 from ..gemmopt import (
     fp8_fp4_mqa_logits,
     get_paged_mqa_logits_metadata,
-    mqa_logits,
+    mqa_logits as _gemmopt_mqa_logits,
     paged_mqa_logits as _paged_mqa_logits_nonpersistent,
     page_mqa_logits_sparse_mask,
 )
@@ -751,3 +751,96 @@ def prefill_sparse_mqa_fused(
 
 
 __all__ = list(dict.fromkeys([*__all__, "supports_prefill_sparse_fusion", "prepare_prefill_sparse_query", "prepare_prefill_sparse_candidates", "finalize_prefill_sparse_indices", "prefill_sparse_mqa_fused"]))
+
+
+def _is_gfx946_device(device) -> bool:
+    try:
+        arch = torch.cuda.get_device_properties(device).gcnArchName.split(":")[0]
+        return arch == "gfx946"
+    except Exception:
+        return False
+
+
+def mqa_logits(
+    Q: torch.Tensor,
+    K: torch.Tensor,
+    Weights: torch.Tensor,
+    ks: torch.Tensor,
+    ke: torch.Tensor,
+    kv_scale=None,
+    clean_logit: bool = True,
+    D_out=None,
+    *,
+    sf_q=None,
+    sf_kv=None,
+    tile_variant: int = -1,
+) -> torch.Tensor:
+    """Architecture-dispatched Prefill MQA Logits.
+
+    On gfx946 (ShaoBo), dispatches INT8, FP8, MXFP8 (with UE8M0 sf_q/sf_kv), and
+    MXFP4 (packed uint8 D/2=64 with UE8M0 sf_q/sf_kv) to the native WDRA + Abarrier
+    + 8KB Scale Buffer kernels (`op.mqa_logits_gfx946`). Set `LIGHTOP_MQA_GFX946=0`
+    to force fallback to the legacy backend, or `LIGHTOP_MQA_GFX946_TILE={0,1,2,3}`
+    to override tile selection during tuning.
+    """
+    from .. import op
+
+    use_gfx946 = (
+        os.getenv("LIGHTOP_MQA_GFX946", "1") != "0"
+        and _is_gfx946_device(Q.device)
+        and hasattr(op, "mqa_logits_gfx946")
+        and Q.dtype in (torch.int8, torch.float8_e4m3fn, torch.uint8)
+    )
+    if use_gfx946:
+        return op.mqa_logits_gfx946(
+            Q, K, Weights, ks, ke, kv_scale, sf_q, sf_kv,
+            clean_logit, D_out, tile_variant,
+        )
+    if sf_q is not None or sf_kv is not None or Q.dtype == torch.uint8:
+        raise RuntimeError(
+            "MXFP8/MXFP4 prefill mqa_logits requires gfx946 with LightOp built on DTK >= 27.04"
+        )
+    return _gemmopt_mqa_logits(
+        Q, K, Weights, ks, ke,
+        kv_scale=kv_scale, clean_logit=clean_logit, D_out=D_out,
+    )
+
+
+def mxfp8_mqa_logits(
+    Q: torch.Tensor,
+    K: torch.Tensor,
+    sf_q: torch.Tensor,
+    sf_kv: torch.Tensor,
+    Weights: torch.Tensor,
+    ks: torch.Tensor,
+    ke: torch.Tensor,
+    clean_logit: bool = True,
+    D_out=None,
+    tile_variant: int = -1,
+) -> torch.Tensor:
+    """Convenience entry for gfx946 OCP MXFP8 Prefill MQA Logits."""
+    return mqa_logits(
+        Q, K, Weights, ks, ke,
+        clean_logit=clean_logit, D_out=D_out,
+        sf_q=sf_q, sf_kv=sf_kv, tile_variant=tile_variant,
+    )
+
+
+def mxfp4_mqa_logits(
+    Q: torch.Tensor,
+    K: torch.Tensor,
+    sf_q: torch.Tensor,
+    sf_kv: torch.Tensor,
+    Weights: torch.Tensor,
+    ks: torch.Tensor,
+    ke: torch.Tensor,
+    clean_logit: bool = True,
+    D_out=None,
+    tile_variant: int = -1,
+) -> torch.Tensor:
+    """Convenience entry for gfx946 OCP MXFP4 Prefill MQA Logits (packed uint8 D/2=64)."""
+    return mqa_logits(
+        Q, K, Weights, ks, ke,
+        clean_logit=clean_logit, D_out=D_out,
+        sf_q=sf_q, sf_kv=sf_kv, tile_variant=tile_variant,
+    )

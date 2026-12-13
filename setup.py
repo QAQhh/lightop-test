@@ -376,10 +376,12 @@ class BuildReleaseExtension(BuildExtension):
             marlin_w4a16_dir = os.path.abspath('./csrc/marlinw4a16/')
             marlin_w4a8_dir = os.path.abspath('./csrc/marlinw4a8/')
             marlin_w4fp8_dir = os.path.abspath('./csrc/marlinw4fp8/')  # 如果也需要特殊处理
+            mqa_gfx946_dir = os.path.abspath('./csrc/mqa_logits/gfx946/')
 
             marlin_w4a16_sources = []
             marlin_w4a8_sources = []
             marlin_w4fp8_sources = []
+            mqa_gfx946_sources = []
             other_sources = []
 
             for s in sources:
@@ -390,12 +392,15 @@ class BuildReleaseExtension(BuildExtension):
                     marlin_w4a8_sources.append(s)
                 elif abs_path.startswith(marlin_w4fp8_dir):
                     marlin_w4fp8_sources.append(s)
+                elif abs_path.startswith(mqa_gfx946_dir):
+                    mqa_gfx946_sources.append(s)
                 else:
                     other_sources.append(s)
             
             marlin_w4a16_objects = [obj for src, obj in zip(sources, objects) if src in marlin_w4a16_sources]
             marlin_w4a8_objects = [obj for src, obj in zip(sources, objects) if src in marlin_w4a8_sources]
             marlin_w4fp8_objects = [obj for src, obj in zip(sources, objects) if src in marlin_w4fp8_sources]
+            mqa_gfx946_objects = [obj for src, obj in zip(sources, objects) if src in mqa_gfx946_sources]
             other_objects = [obj for src, obj in zip(sources, objects) if src in other_sources]
             
             with_cuda = any(map(_is_cuda_file, sources))
@@ -525,6 +530,39 @@ class BuildReleaseExtension(BuildExtension):
                     verbose=True,
                     with_cuda=with_cuda
                 )
+            # compile gfx946 MQA logits (WDRA + Abarrier + 8KB Scale Buffer, DTK >= 27.04)
+            if mqa_gfx946_sources:
+                mqa946_cxx_flags = ['-O3', '-DLIGHTOP_ENABLE_MQA_GFX946=1']
+                if IS_HIP_EXTENSION:
+                    mqa946_cxx_flags = COMMON_HIP_FLAGS + mqa946_cxx_flags
+                append_std17_if_no_std_present(mqa946_cxx_flags)
+
+                mqa946_cuda_cflags = None
+                mqa946_cuda_post_cflags = None
+                if with_cuda:
+                    mqa946_cuda_cflags = [shlex.quote(f) for f in common_cflags]
+                    mqa946_cuda_post_cflags = [
+                        '-O3', '-fno-gpu-rdc', '-DLIGHTOP_ENABLE_MQA_GFX946=1',
+                        '--offload-arch=gfx946',
+                        '-mllvm', '-vgpr-greedy-alloc-mode=local-wave',
+                        '-Wno-return-type-void-func', '-Wno-pass-failed', '-Wno-inline-asm',
+                    ]
+                    if IS_HIP_EXTENSION:
+                        mqa946_cuda_post_cflags = COMMON_HIP_FLAGS + mqa946_cuda_post_cflags
+                    append_std17_if_no_std_present(mqa946_cuda_post_cflags)
+                    mqa946_cuda_post_cflags = [shlex.quote(f) for f in mqa946_cuda_post_cflags]
+
+                _write_ninja_file_and_compile_objects(
+                    sources=mqa_gfx946_sources,
+                    objects=mqa_gfx946_objects,
+                    cflags=[shlex.quote(f) for f in extra_cc_cflags + common_cflags],
+                    post_cflags=[shlex.quote(f) for f in mqa946_cxx_flags],
+                    cuda_cflags=mqa946_cuda_cflags,
+                    cuda_post_cflags=mqa946_cuda_post_cflags,
+                    build_directory=output_dir,
+                    verbose=True,
+                    with_cuda=with_cuda
+                )
             
             return other_objects + marlin_w4a16_objects + marlin_w4a8_objects + marlin_w4fp8_objects
 
@@ -568,7 +606,7 @@ def get_extensions():
                glob.glob('./csrc/moew4a8/*.cu') + glob.glob('./csrc/marlinw4a16/*.cu')+ glob.glob('./csrc/marlinw4a8/*.cu') +\
                glob.glob('./csrc/marlinw4fp8/*.cu') +\
                glob.glob('./csrc/blockwise_scaling/*.cu') + glob.glob('./csrc/storeKvcache/*.cu') + glob.glob('./csrc/concat/*.cu') +\
-               glob.glob('./csrc/mqa_logits/*.cu') + glob.glob('./csrc/mqa_logits/beta/**/*.cu', recursive=True) + glob.glob('./csrc/paged_mqa_logits/*.cu') + \
+               glob.glob('./csrc/mqa_logits/*.cu') + glob.glob('./csrc/mqa_logits/beta/**/*.cu', recursive=True) + (glob.glob('./csrc/mqa_logits/gfx946/**/*.cu', recursive=True) if int(str(dtk_version)[:4]) >= 2704 else []) + glob.glob('./csrc/paged_mqa_logits/*.cu') + \
                glob.glob('./csrc/fp8_fp4_mqa_logits/*.cu') + \
                glob.glob('./csrc/sparse_page_mqa/*.cu') + glob.glob('./csrc/index_k_int8_dequant/*.cu') + \
                glob.glob('./csrc/bmm_scale/*.cu') + glob.glob('./csrc/mla/*.cu') + \
@@ -606,6 +644,9 @@ def get_extensions():
     include_dirs.append(rocm_home+'/hiprand/include')
     include_dirs.append(rocm_home+'/rocrand/include')
     include_dirs.append(os.path.abspath('./csrc/mqa_logits/'))
+    include_dirs.append(os.path.abspath('./csrc/mqa_logits/gfx946/'))
+    if int(str(dtk_version)[:4]) >= 2704:
+        cxx_flags.append('-DLIGHTOP_ENABLE_MQA_GFX946=1')
     
     # 核心库：lightop.op
     ext_ops = extension(

@@ -184,6 +184,9 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
 #include "paged_mqa_logits/paged_mqa_logits.h"
 #include "paged_mqa_logits/paged_mqa_logits_persisten.h"
 #include "paged_mqa_logits/paged_mqa_logits_fp4.h"
+#ifdef LIGHTOP_ENABLE_MQA_GFX946
+#include "mqa_logits/gfx946/mqa_gfx946_torch.h"
+#endif
 #include "sparse_page_mqa/sparse_page_mqa.h"
 #include "sparse_page_mqa/paged_sparse_mqa_logits_metadata.h"
 #include "sparse_page_mqa/paged_sparse_mqa_logits.h"
@@ -1511,6 +1514,21 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("cross_norm_rope_q_kv_inplace_cuda", &at::native::cross_norm_rope_q_kv_inplace_cuda,"cross_norm_rope_q_kv_inplace_cuda");
   m.def("box_cost", &at::native::box_cost, "box_cost");
   m.def("encode_reg_t", &at::native::encode_reg_t, "encode_reg_t");
+#ifdef LIGHTOP_ENABLE_MQA_GFX946
+  m.def("mqa_logits_gfx946", &lightop::mqa_gfx946::mqa_logits_gfx946,
+      "Hygon gfx946 (ShaoBo) Prefill MQA Logits (INT8 / FP8 / MXFP8 / MXFP4, WDRA + Abarrier + 8KB Scale Buffer)",
+      py::arg("Q"),
+      py::arg("K"),
+      py::arg("Weights"),
+      py::arg("ks") = std::nullopt,
+      py::arg("ke") = std::nullopt,
+      py::arg("kv_scale") = std::nullopt,
+      py::arg("sf_q") = std::nullopt,
+      py::arg("sf_kv") = std::nullopt,
+      py::arg("clean_logit") = true,
+      py::arg("D_out") = std::nullopt,
+      py::arg("tile_variant") = -1);
+#endif
   m.def("mqa_logits", &at::native::mqa_logits, "mqa_logits",
       py::arg("Q"),
       py::arg("K"),

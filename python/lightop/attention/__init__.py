@@ -20,6 +20,8 @@ from .mqa import (
     get_paged_mqa_logits_fp4_metadata,
     get_paged_sparse_mqa_logits_metadata,
     mqa_logits,
+    mxfp8_mqa_logits,
+    mxfp4_mqa_logits,
     paged_mqa_logits,
     paged_mqa_logits_persisten,
     paged_mqa_logits_fp4,
